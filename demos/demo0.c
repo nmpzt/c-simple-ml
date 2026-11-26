@@ -14,7 +14,7 @@ int main(void) {
   XS256_seed(&rng, 666);
 
   MLP mymlp;
-  MLP_initialise(&mymlp, 3, (uint16_t[]) {2, 3, 1}, ACT_logistic, ACT_logistic);
+  MLP_init(&mymlp, 3, (uint16_t[]) {2, 3, 1}, ACT_logistic, ACT_logistic);
 
   MLP_populate(&mymlp, INIT_Xavier, &rng);
 

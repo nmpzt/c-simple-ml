@@ -1,0 +1,6 @@
+What am I?
+I am just a text file, sitting here in the ./demos/models folder of the repo. I am here because, after cleaning,
+./demos/models is blank, and git just ignores it. The creator wants it so that after cloning, you can just
+run make and then the demos right away, so he put this text file here to keep the ./demos/models folder.
+
+what_am_i.txt

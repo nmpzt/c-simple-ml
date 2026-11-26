@@ -68,7 +68,7 @@ int main(int argc, char** argv) {
   generate_spiral_dataset(&dataset_inputs, &dataset_targets, &rng);
 
   MLP mymlp;
-  MLP_initialise(&mymlp, 4, (uint16_t[]) {2, 16, 16, 1}, ACT_tanh, ACT_logistic);
+  MLP_init(&mymlp, 4, (uint16_t[]) {2, 16, 16, 1}, ACT_tanh, ACT_logistic);
 
   MLP_populate(&mymlp, INIT_He, &rng);
 

@@ -27,10 +27,10 @@ The library uses the **Xoshiro256** (Xoshiro256starstar) pseudo-random number ge
     - `ACT_logistic`: Logistic / Sigmoid.
     - `ACT_tanh`: Tanh.
 
-- **Weight Initializations**: `Initialisation`
-    - `INIT_zero`: Zero Initialization.
-    - `INIT_Xavier`: Xavier Initialization.
-    - `INIT_He`: He Initialization.
+- **Weight Initialisations**: `Init`
+    - `INIT_zero`: Zero Initialisation.
+    - `INIT_Xavier`: Xavier Initialisation.
+    - `INIT_He`: He Initialisation.
 
 - **Loss Functions**: `Loss_func`
     - `LOSS_MSE`: Mean Squared Error.
@@ -56,8 +56,8 @@ The library uses the **Xoshiro256** (Xoshiro256starstar) pseudo-random number ge
 
 ### Network Lifecycle
 
-- `MLPE_CODE MLP_initialise(MLP* input, uint16_t layers, const uint16_t* neurons, Activation hidden_act, Activation output_act)`: Allocates memory using a single contiguous memory pool for weights, biases, values, and gradient deltas. `neurons` holds the size of each layer (input first, output last) and is copied. `layers` must be at least 2.
-- `MLPE_CODE MLP_populate(MLP* input, Initialisation initialisation_method, XS256_state* randstate)`: Populates weights using the specified initialization method and a pointer to an initialized Xoshiro256 state.
+- `MLPE_CODE MLP_init(MLP* input, uint16_t layers, const uint16_t* neurons, Activation hidden_act, Activation output_act)`: Allocates memory using a single contiguous memory pool for weights, biases, values, and gradient deltas. `neurons` holds the size of each layer (input first, output last) and is copied. `layers` must be at least 2.
+- `MLPE_CODE MLP_populate(MLP* input, Init init_method, XS256_state* randstate)`: Populates weights using the specified initialisation method and a pointer to an initialised Xoshiro256 state.
 - `MLPE_CODE MLP_free(MLP* input)`: Frees all memory associated with the network.
 
 ### Execution & Training

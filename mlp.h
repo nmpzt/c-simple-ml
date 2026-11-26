@@ -49,7 +49,7 @@ typedef enum {
   INIT_zero,
   INIT_Xavier,
   INIT_He,
-} Initialisation;
+} Init;
 
 typedef enum {
   LOSS_MSE,
@@ -77,7 +77,7 @@ typedef struct {
   float*  weights_deltas   ;
   float*  biases_deltas    ;
 
-  float*  memory_pool      ; // all the float data lives here
+  void  * memory_pool      ; // all the data lives here
 
   Activation hidden_layer_activation;
   Activation output_layer_activation;
@@ -92,8 +92,8 @@ typedef struct {
   void (*logging_func)(MLP* nn, size_t epoch_num, float avg_loss);
 } MLP_train_config;
 
-MLPE_CODE MLP_initialise(MLP* input, uint16_t layers, const uint16_t* neurons, Activation hidden_act, Activation output_act);
-MLPE_CODE MLP_populate(MLP* input, Initialisation initialisation_method, XS256_state* randstate);
+MLPE_CODE MLP_init(MLP* input, uint16_t layers, const uint16_t* neurons, Activation hidden_act, Activation output_act);
+MLPE_CODE MLP_populate(MLP* input, Init init_method, XS256_state* randstate);
 MLPE_CODE MLP_free(MLP* input);
 MLPE_CODE MLP_set_inputs(MLP* mlp, float values[]);
 MLPE_CODE MLP_get_outputs(MLP* mlp, float* dest);
@@ -220,7 +220,13 @@ static float random_normal(XS256_state* s) {
   return sqrtf(-2.f * logf(u1)) * cosf(PI2_F * u2);
 }
 
-MLPE_CODE MLP_initialise(MLP* input, uint16_t layers, const uint16_t* neurons, Activation hidden_act, Activation output_act) {
+static size_t align_up(size_t offset, size_t alignment) {
+  size_t rem = offset % alignment;
+  return rem == 0 ? offset : offset + (alignment - rem);
+}
+
+MLPE_CODE MLP_init(MLP* input, uint16_t layers, const uint16_t* neurons,
+                   Activation hidden_act, Activation output_act) {
   if (!input || !neurons) return MLPE_NULL_PTR;
   if (layers < 2) return MLPE_WHAT;
 
@@ -228,43 +234,60 @@ MLPE_CODE MLP_initialise(MLP* input, uint16_t layers, const uint16_t* neurons, A
   input->hidden_layer_activation = hidden_act;
   input->output_layer_activation = output_act;
 
-  input->layer_sizes = NULL;
+  input->layer_sizes    = NULL;
   input->weight_offsets = NULL;
-  input->val_offsets = NULL;
-  input->memory_pool = NULL;
-
-  input->layer_sizes = (uint16_t*) malloc(layers * sizeof(uint16_t));
-  if (!input->layer_sizes) goto cleanup;
-
-  input->weight_offsets = (size_t*) malloc(layers * sizeof(size_t));
-  if (!input->weight_offsets) goto cleanup;
-
-  input->val_offsets = (size_t*) malloc(layers * sizeof(size_t));
-  if (!input->val_offsets) goto cleanup;
+  input->val_offsets    = NULL;
+  input->memory_pool    = NULL;
+  input->weights        = NULL;
+  input->weights_deltas = NULL;
+  input->biases         = NULL;
+  input->values         = NULL;
+  input->raw_sums       = NULL;
+  input->values_deltas  = NULL;
+  input->biases_deltas  = NULL;
+  input->weights_size   = 0;
+  input->all_size       = 0;
 
   size_t w_acc = 0;
   size_t v_acc = 0;
 
   for (uint16_t i = 0; i < layers; ++i) {
-    input->layer_sizes[i] = neurons[i];
-
-    input->weight_offsets[i] = w_acc;
-    if (i < layers - 1) {
+    if (i < layers - 1)
       w_acc += (size_t)neurons[i] * neurons[i + 1];
-    }
-
-    input->val_offsets[i] = v_acc;
     v_acc += neurons[i];
   }
 
-  input->weights_size = w_acc;
-  input->all_size = v_acc;
+  // compute offsets
+  size_t offset = 0;
 
+  size_t layer_sizes_off = align_up(offset, alignof(uint16_t));
+  offset = layer_sizes_off + ((size_t)layers * sizeof(uint16_t));
+
+  size_t weight_offsets_off = align_up(offset, alignof(size_t));
+  offset = weight_offsets_off + ((size_t)layers * sizeof(size_t));
+
+  size_t val_offsets_off = align_up(offset, alignof(size_t));
+  offset = val_offsets_off + ((size_t)layers * sizeof(size_t));
+
+  size_t floats_off = align_up(offset, alignof(float));
   size_t total_floats = (2 * w_acc) + (5 * v_acc);
-  input->memory_pool = (float*) malloc(total_floats * sizeof(float));
-  if (!input->memory_pool) goto cleanup;
+  size_t total_bytes = floats_off + (total_floats * sizeof(float));
 
-  input->weights        = input->memory_pool;
+  input->memory_pool = malloc(total_bytes);
+  if (!input->memory_pool) {
+    input->num_layers = 0;
+    return MLPE_MALLOC;
+  }
+
+  unsigned char* base = (unsigned char*)input->memory_pool;
+
+  // carve out typed pointers
+  input->layer_sizes    = (uint16_t*)(base + layer_sizes_off);
+  input->weight_offsets = (size_t*)(base + weight_offsets_off);
+  input->val_offsets    = (size_t*)(base + val_offsets_off);
+
+  float* floats_base    = (float*)(base + floats_off);
+  input->weights        = floats_base;
   input->weights_deltas = input->weights        + w_acc;
   input->biases         = input->weights_deltas + w_acc;
   input->values         = input->biases         + v_acc;
@@ -272,23 +295,25 @@ MLPE_CODE MLP_initialise(MLP* input, uint16_t layers, const uint16_t* neurons, A
   input->values_deltas  = input->raw_sums       + v_acc;
   input->biases_deltas  = input->values_deltas  + v_acc;
 
+  // populat metadata arrays
+  size_t cur_w = 0;
+  size_t cur_v = 0;
+
+  for (uint16_t i = 0; i < layers; ++i) {
+    input->layer_sizes[i] = neurons[i];
+
+    input->weight_offsets[i] = cur_w;
+    if (i < layers - 1)
+      cur_w += (size_t)neurons[i] * neurons[i + 1];
+
+    input->val_offsets[i] = cur_v;
+    cur_v += neurons[i];
+  }
+
+  input->weights_size = w_acc;
+  input->all_size = v_acc;
+
   return MLPE_SUCCESS;
-
-cleanup:
-  free(input->layer_sizes);
-  free(input->weight_offsets);
-  free(input->val_offsets);
-  free(input->memory_pool);
-
-  input->num_layers = 0;
-  input->layer_sizes = NULL;
-  input->weight_offsets = NULL;
-  input->val_offsets = NULL;
-  input->memory_pool = NULL;
-  input->weights_size = 0;
-  input->all_size = 0;
-
-  return MLPE_MALLOC;
 }
 
 // these are row-major btw
@@ -301,18 +326,18 @@ static inline size_t val_index(size_t layer, size_t ind, const MLP* mlp) {
   return mlp->val_offsets[layer] + ind;
 }
 
-MLPE_CODE MLP_populate(MLP* input, Initialisation initialisation_method, XS256_state* randstate) {
+MLPE_CODE MLP_populate(MLP* input, Init init_method, XS256_state* randstate) {
   if (!input) return MLPE_NULL_PTR;
 
   for (size_t i = 0; i < input->all_size; ++i)
     input->biases[i] = 0.0f;
 
-  if (initialisation_method == INIT_zero) {
+  if (init_method == INIT_zero) {
     for (size_t i = 0; i < input->weights_size; ++i)
       input->weights[i] = 0.0f;
   }
 
-  else if (initialisation_method == INIT_Xavier) {
+  else if (init_method == INIT_Xavier) {
     for (uint16_t l = 0; l < input->num_layers - 1; ++l) {
       float n_in  = (float)input->layer_sizes[l];
       float n_out = (float)input->layer_sizes[l + 1];
@@ -326,7 +351,7 @@ MLPE_CODE MLP_populate(MLP* input, Initialisation initialisation_method, XS256_s
       }
     }
   } 
-  else if (initialisation_method == INIT_He) {
+  else if (init_method == INIT_He) {
     for (uint16_t l = 0; l < input->num_layers - 1; ++l) {
       float n_in = (float)input->layer_sizes[l];
       float stddev = sqrtf(2.f / n_in);
@@ -346,25 +371,22 @@ MLPE_CODE MLP_populate(MLP* input, Initialisation initialisation_method, XS256_s
 MLPE_CODE MLP_free(MLP* input) {
   if (!input) return MLPE_NULL_PTR;
   free(input->memory_pool);
-  input->memory_pool = NULL;
-  input->weights = NULL;
+  input->memory_pool    = NULL;
+  input->weights        = NULL;
   input->weights_deltas = NULL;
-  input->biases = NULL;
-  input->values = NULL;
-  input->raw_sums = NULL;
-  input->values_deltas = NULL;
-  input->biases_deltas = NULL;
+  input->biases         = NULL;
+  input->values         = NULL;
+  input->raw_sums       = NULL;
+  input->values_deltas  = NULL;
+  input->biases_deltas  = NULL;
 
-  free(input->layer_sizes);
-  input->layer_sizes = NULL;
-  free(input->weight_offsets);
+  input->layer_sizes    = NULL;
   input->weight_offsets = NULL;
-  free(input->val_offsets);
-  input->val_offsets = NULL;
+  input->val_offsets    = NULL;
 
-  input->num_layers = 0;
-  input->weights_size = 0;
-  input->all_size = 0;
+  input->num_layers     = 0;
+  input->weights_size   = 0;
+  input->all_size       = 0;
   return MLPE_SUCCESS;
 }
 
@@ -683,8 +705,8 @@ MLPE_CODE MLP_load(MLP* mlp, const char* filename) {
     return MLPE_FILE_ERROR;
   }
 
-  // MLP_initialise copies the layer sizes, so our temporary buffer can go
-  MLPE_CODE ecode = MLP_initialise(mlp, num_layers, layer_sizes, hidden_act, output_act);
+  // MLP_init copies the layer sizes, so our temporary buffer can go
+  MLPE_CODE ecode = MLP_init(mlp, num_layers, layer_sizes, hidden_act, output_act);
   free(layer_sizes);
   layer_sizes = NULL;
   if (ecode) {
